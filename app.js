@@ -5,12 +5,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const uiOverlay = document.querySelector(".ui-overlay");
     const soundToggle = document.getElementById("sound-toggle");
     const preloader = document.getElementById("preloader");
+    const skipPreloaderBtn = document.getElementById("skip-preloader");
     const iconUnmuted = document.getElementById("icon-unmuted");
     const iconMuted = document.getElementById("icon-muted");
     const btnText = soundToggle.querySelector(".btn-text");
     const glitchText = document.querySelector(".glitch-text");
     const terminal = document.getElementById("system-terminal");
-    
+
     // News Elements
     const newsPanel = document.getElementById("news-panel");
     const newsToggle = document.getElementById("news-toggle");
@@ -23,11 +24,13 @@ document.addEventListener("DOMContentLoaded", () => {
         acam: document.getElementById("tooltip-acam"),
         collage: document.getElementById("tooltip-collage")
     };
-    
+
     let activeVideo = null;
     let isMuted = true;
     let currentTooltip = null;
     let activeMobileApp = null;
+    let preloaderDismissed = false;
+    let terminalStarted = false;
     const preloadedVideos = {};
 
     // --- AUDIO ENGINE ---
@@ -35,7 +38,9 @@ document.addEventListener("DOMContentLoaded", () => {
         ctx: null, hum: null, humGain: null,
         init() {
             if (this.ctx) return;
-            this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            this.ctx = new AudioCtx();
             const bufferSize = 2 * this.ctx.sampleRate;
             const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
             const output = noiseBuffer.getChannelData(0);
@@ -51,7 +56,8 @@ document.addEventListener("DOMContentLoaded", () => {
         },
         setMute(muted) {
             if (!this.ctx) this.init();
-            if (this.ctx.state === "suspended") this.ctx.resume();
+            if (!this.ctx || !this.humGain) return;
+            if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
             this.humGain.gain.setTargetAtTime(muted ? 0 : 0.05, this.ctx.currentTime, 0.5);
         },
         playBlip() {
@@ -87,10 +93,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const ScrambleEngine = {
         chars: "!<>-_\\/[]{}—=+*^?#________",
         scramble(el, duration = 1000) {
-            const originalText = el.innerText;
+            const originalText = el.dataset.originalText || el.innerText;
+            el.dataset.originalText = originalText;
             let frame = 0;
-            const totalFrames = Math.floor(duration / 16);
-            
+            const totalFrames = Math.max(1, Math.floor(duration / 16));
+
             const update = () => {
                 let output = "";
                 let complete = 0;
@@ -107,6 +114,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (complete < originalText.length) {
                     frame++;
                     requestAnimationFrame(update);
+                } else {
+                    el.innerText = originalText;
                 }
             };
             update();
@@ -117,6 +126,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const TerminalLogic = {
         logs: ["INITIALIZING NEURAL NET...", "LOADING WEIGHTS: v4.02", "SCANNING INTERFACE...", "READY FOR UPLINK", "LATENT SPACE MAPPING...", "SYNCHRONIZING LABS...", "ENCODING CINEMATIC BUFFER", "STABILIZING ML PIPELINE", "UPDATING R&D NODES...", "UPLINK ACTIVE"],
         init() {
+            if (terminalStarted) return;
+            terminalStarted = true;
             setInterval(() => {
                 const line = document.createElement("div");
                 line.className = "terminal-line";
@@ -126,6 +137,20 @@ document.addEventListener("DOMContentLoaded", () => {
             }, 3000);
         }
     };
+
+    function dismissPreloader() {
+        if (preloaderDismissed) return;
+        preloaderDismissed = true;
+        if (preloader) preloader.classList.add("hidden");
+        preloadTransitions();
+        TerminalLogic.init();
+    }
+
+    // Fallback so slow connections or skipped loaders never trap the user behind #preloader
+    setTimeout(dismissPreloader, 2500);
+    if (skipPreloaderBtn) {
+        skipPreloaderBtn.addEventListener("click", dismissPreloader);
+    }
 
     function initVideo() {
         const isMobile = window.innerWidth <= 768;
@@ -137,13 +162,11 @@ document.addEventListener("DOMContentLoaded", () => {
             video.setAttribute("webkit-playsinline", "true"); video.dataset.mobile = isMobile;
             video.oncanplaythrough = () => {
                 video.classList.add("loaded");
-                setTimeout(() => {
-                    if (preloader) preloader.classList.add("hidden");
-                    preloadTransitions(); TerminalLogic.init();
-                }, 800);
+                setTimeout(dismissPreloader, 800);
             };
+            video.onerror = dismissPreloader;
             videoContainer.appendChild(video);
-            video.play().catch(() => { if (preloader) preloader.classList.add("hidden"); });
+            video.play().catch(dismissPreloader);
             activeVideo = video;
         }
     }
@@ -163,8 +186,10 @@ document.addEventListener("DOMContentLoaded", () => {
     // --- NEWS LOGIC ---
     function openNews() {
         newsPanel.classList.add("active");
+        newsPanel.setAttribute("aria-hidden", "false");
+        newsToggle.setAttribute("aria-expanded", "true");
         AudioEngine.playBlip();
-        
+
         // Trigger scramble on titles and paragraphs
         setTimeout(() => {
             newsPanel.querySelectorAll("h3, p, .news-meta").forEach((el, index) => {
@@ -172,11 +197,29 @@ document.addEventListener("DOMContentLoaded", () => {
             });
         }, 300);
     }
-    function closeNews() { newsPanel.classList.remove("active"); }
+    function closeNews() {
+        newsPanel.classList.remove("active");
+        newsPanel.setAttribute("aria-hidden", "true");
+        newsToggle.setAttribute("aria-expanded", "false");
+    }
 
-    newsToggle.addEventListener("click", openNews);
+    newsToggle.addEventListener("click", () => {
+        if (newsPanel.classList.contains("active")) closeNews();
+        else openNews();
+    });
     newsClose.addEventListener("click", closeNews);
-    
+    newsTicker.addEventListener("click", openNews);
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            if (newsPanel.classList.contains("active")) closeNews();
+            if (currentTooltip) {
+                currentTooltip.classList.remove("active");
+                currentTooltip = null;
+                activeMobileApp = null;
+            }
+        }
+    });
+
     hitboxNews.addEventListener("mouseenter", () => {
         if (window.innerWidth > 768) {
             newsTicker.classList.add("active");
@@ -193,6 +236,16 @@ document.addEventListener("DOMContentLoaded", () => {
             currentTooltip.style.left = e.clientX + "px";
             currentTooltip.style.top = e.clientY + "px";
         }
+    });
+
+    // Make each project card itself a working transition link (desktop keyboard/click & mobile tap)
+    Object.entries(tooltips).forEach(([app, card]) => {
+        if (!card) return;
+        card.addEventListener("click", (e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            triggerTransition(app, card.href);
+        });
     });
 
     hitboxes.forEach(hitbox => {
@@ -216,51 +269,81 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         });
         hitbox.addEventListener("click", (e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
             const app = hitbox.dataset.app;
+            const url = hitbox.href || hitbox.dataset.url;
             const isMobile = window.innerWidth <= 768;
+            e.preventDefault();
             if (isMobile && activeMobileApp !== app) {
-                e.preventDefault();
                 if (currentTooltip) currentTooltip.classList.remove("active");
                 currentTooltip = tooltips[app];
                 currentTooltip.classList.add("active");
                 currentTooltip.style.left = "50%"; currentTooltip.style.top = "50%";
                 activeMobileApp = app; AudioEngine.playBlip(); return;
             }
-            triggerTransition(app, hitbox.dataset.url);
+            triggerTransition(app, url);
         });
     });
 
     function triggerTransition(app, url) {
+        if (!url) return;
+        let navigated = false;
+        const go = () => {
+            if (navigated) return;
+            navigated = true;
+            window.location.assign(url);
+        };
+
         const isMobile = window.innerWidth <= 768;
         const zoomSrc = (app === "acam") ? (isMobile ? "camzoomvert.mp4" : "camzoom.mp4") : (isMobile ? "projzoomvert.mp4" : "projzoom.mp4");
         const zoomVideo = preloadedVideos[zoomSrc];
-        if (!zoomVideo) { window.location.href = url; return; }
+
         uiOverlay.classList.add("hidden");
         if (currentTooltip) currentTooltip.classList.remove("active");
         AudioEngine.playWhoosh();
+
+        if (!zoomVideo || zoomVideo.readyState < 2) {
+            blackout.classList.add("active");
+            setTimeout(go, 350);
+            return;
+        }
+
         zoomContainer.innerHTML = ""; zoomVideo.style.display = "block";
         zoomVideo.muted = isMuted; zoomVideo.playsInline = true;
         zoomContainer.appendChild(zoomVideo); zoomContainer.classList.add("active");
         zoomVideo.currentTime = 0;
+
         const finishTransition = () => {
             blackout.classList.add("active");
-            setTimeout(() => { window.location.href = url; }, 600);
+            setTimeout(go, 600);
         };
-        zoomVideo.onended = finishTransition; setTimeout(finishTransition, 4000); 
-        zoomVideo.play().catch(() => { zoomVideo.muted = true; zoomVideo.play(); });
+        zoomVideo.onended = finishTransition;
+        zoomVideo.onerror = finishTransition;
+        setTimeout(finishTransition, 4000);
+        zoomVideo.play().catch(() => {
+            zoomVideo.muted = true;
+            zoomVideo.play().catch(finishTransition);
+        });
     }
 
     function toggleSound() {
-        if (!activeVideo) return;
-        isMuted = !isMuted; activeVideo.muted = isMuted;
-        AudioEngine.setMute(isMuted);
+        isMuted = !isMuted;
+        if (activeVideo) {
+            activeVideo.muted = isMuted;
+            if (!isMuted) activeVideo.play().catch(() => {});
+        }
+        try {
+            AudioEngine.setMute(isMuted);
+        } catch (e) {
+            console.warn("AudioEngine toggle failed:", e);
+        }
+        soundToggle.setAttribute("aria-pressed", String(!isMuted));
         if (isMuted) {
             iconMuted.classList.remove("hidden"); iconUnmuted.classList.add("hidden");
             btnText.textContent = "AUDIO.OFF"; glitchText.classList.remove("flicker");
         } else {
             iconMuted.classList.add("hidden"); iconUnmuted.classList.remove("hidden");
             btnText.textContent = "AUDIO.ON"; glitchText.classList.add("flicker");
-            activeVideo.play();
         }
     }
 
@@ -268,7 +351,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (e.persisted) {
             blackout.classList.remove("active"); uiOverlay.classList.remove("hidden");
             zoomContainer.classList.remove("active"); zoomContainer.innerHTML = "";
-            if (activeVideo) activeVideo.play();
+            if (activeVideo) activeVideo.play().catch(() => {});
         }
     });
 
